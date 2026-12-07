@@ -24,10 +24,10 @@ local + remote caches. Pure standard library at runtime; Python >= 3.11.
 
 ### Mon - foundations
 - [x] Scaffold, CI, lint, strict typing
-- [ ] Config parser + validation
-- [ ] DAG model, toposort, cycle detection
-- [ ] Input hashing and Merkle fingerprints
-- [ ] Unit tests for all of the above
+- [x] Config parser + validation
+- [x] DAG model, toposort, cycle detection
+- [x] Input hashing and Merkle fingerprints
+- [x] Unit tests for all of the above
 
 ### Tue - storage
 - [ ] CAS (atomic writes, dedup, verify, size accounting)
