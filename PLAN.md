@@ -30,13 +30,13 @@ local + remote caches. Pure standard library at runtime; Python >= 3.11.
 - [x] Unit tests for all of the above
 
 ### Tue - storage
-- [ ] CAS (atomic writes, dedup, verify, size accounting)
-- [ ] Action cache + output manifests
-- [ ] Output capture/restore incl. file modes
-- [ ] Corruption handling (bad blob -> treat as miss)
+- [x] CAS (atomic writes, dedup, verify, size accounting)
+- [x] Action cache + output manifests
+- [x] Output capture/restore incl. file modes
+- [x] Corruption handling (bad blob -> treat as miss)
 
 ### Wed - execution
-- [ ] Task runner (subprocess, env, timeouts, stdout/stderr capture)
+- [x] Task runner (subprocess, env, timeouts, stdout/stderr capture)
 - [ ] Parallel scheduler with failure propagation
 - [ ] Cache hit/miss integration tests
 - [ ] Hypothesis tests: scheduler respects deps for random DAGs
