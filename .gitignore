@@ -9,3 +9,4 @@ htmlcov/
 .dagcache/
 build/
 dist/
+.hypothesis/
