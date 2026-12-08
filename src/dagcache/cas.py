@@ -119,11 +119,14 @@ class ContentStore:
             raise CorruptBlobError(digest)
         return data
 
-    def copy_to(self, digest: str, dest: Path, *, verify: bool = True) -> None:
-        """Atomically materialise blob ``digest`` at ``dest``.
+    def stage(
+        self, digest: str, dest: Path, *, executable: bool = False, verify: bool = True
+    ) -> Path:
+        """Copy blob ``digest`` to a temporary file beside ``dest`` and return its path.
 
-        With ``verify`` the copy is hashed as it is written and discarded on mismatch,
-        so a corrupt blob never reaches the workspace.
+        The caller publishes it with ``os.replace``. With ``verify`` the copy is hashed
+        as it is written and discarded on mismatch, so a corrupt blob never reaches the
+        workspace. The staged file gets mode 0755 or 0644.
         """
         src = self.path_for(digest)
         if not src.is_file():
@@ -139,10 +142,17 @@ class ContentStore:
                     out.write(chunk)
             if verify and h.hexdigest() != digest:
                 raise CorruptBlobError(digest)
-            os.replace(tmp, dest)
+            tmp.chmod(0o755 if executable else 0o644)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+        return tmp
+
+    def copy_to(
+        self, digest: str, dest: Path, *, executable: bool = False, verify: bool = True
+    ) -> None:
+        """Atomically materialise blob ``digest`` at ``dest`` (see :meth:`stage`)."""
+        os.replace(self.stage(digest, dest, executable=executable, verify=verify), dest)
 
     def delete(self, digest: str) -> bool:
         try:
