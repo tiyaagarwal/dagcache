@@ -40,7 +40,7 @@ class StoreStats:
     bytes: int
 
 
-def _check_digest(digest: str) -> None:
+def check_digest(digest: str) -> None:
     if not _DIGEST_RE.match(digest):
         raise ValueError(f"not a sha256 hex digest: {digest!r}")
 
@@ -50,7 +50,7 @@ class ContentStore:
         self.root = root
 
     def path_for(self, digest: str) -> Path:
-        _check_digest(digest)
+        check_digest(digest)
         return self.root / digest[:2] / digest
 
     def has(self, digest: str) -> bool:
