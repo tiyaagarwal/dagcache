@@ -142,3 +142,62 @@ def test_missing_output_in_sandbox_fails(tmp_path: Path) -> None:
     report = run(cfg)
     assert report.tasks["t"].status is Status.FAILED
     assert "out.txt" in report.tasks["t"].reason
+
+
+def test_verify_requires_hermetic() -> None:
+    with pytest.raises(ValueError, match="hermetic"):
+        Options(verify=True)
+
+
+def test_verify_passes_deterministic_tasks_and_stores_them(tmp_path: Path) -> None:
+    cfg = setup(tmp_path, """
+[task.t]
+cmd = "echo run >> ../../../runs; sort src/in.txt > out.txt"
+inputs = ["src/in.txt"]
+outputs = ["out.txt"]
+""")
+    report = run(cfg, verify=True)
+    assert report.tasks["t"].status is Status.BUILT
+    # Two runs happened (one per sandbox), from sandboxes three levels below the root.
+    assert (tmp_path / "runs").read_text() == "run\nrun\n"
+    assert run(cfg).tasks["t"].status is Status.CACHED
+
+
+def test_verify_ignores_existing_cache_entries(tmp_path: Path) -> None:
+    cfg = setup(tmp_path, '[task.t]\ncmd = "echo x > out.txt"\noutputs = ["out.txt"]\n')
+    run(cfg)
+    assert run(cfg, verify=True).tasks["t"].status is Status.BUILT
+
+
+def test_verify_catches_nondeterministic_outputs(tmp_path: Path) -> None:
+    # Each sandbox has a unique path, so embedding $PWD makes the output differ.
+    cfg = setup(tmp_path, """
+[task.t]
+cmd = "echo stable > a.txt; pwd > b.txt"
+outputs = ["a.txt", "b.txt"]
+""")
+    report = run(cfg, verify=True)
+    r = report.tasks["t"]
+    assert r.status is Status.FAILED
+    assert r.reason == "non-deterministic outputs: ['b.txt']"
+    assert LocalCache.for_project(tmp_path).ac.fingerprints() == []
+
+
+def test_verify_catches_outputs_present_in_only_one_run(tmp_path: Path) -> None:
+    cfg = setup(tmp_path, """
+[task.t]
+cmd = "F=../../../flag; mkdir out; [ -e $F ] && echo y > out/x.txt; touch $F; echo a > out/a.txt"
+outputs = ["out"]
+""")
+    report = run(cfg, verify=True)
+    assert report.tasks["t"].reason == "non-deterministic outputs: ['out/x.txt']"
+
+
+def test_verify_reports_flaky_second_run(tmp_path: Path) -> None:
+    cfg = setup(tmp_path, """
+[task.t]
+cmd = "if [ -e ../../../flag ]; then exit 7; fi; touch ../../../flag"
+""")
+    report = run(cfg, verify=True)
+    expected = "non-deterministic outputs: ['<second run failed: exit code 7>']"
+    assert report.tasks["t"].reason == expected

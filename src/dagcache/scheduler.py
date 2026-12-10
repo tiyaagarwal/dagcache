@@ -77,12 +77,17 @@ class Options:
     """Run each task in a sandbox holding only its declared inputs and direct deps' outputs."""
     strict: bool = False
     """Fail tasks whose sandbox audit finds violations (requires ``hermetic``)."""
+    verify: bool = False
+    """Ignore cached results, run every task twice in separate sandboxes and fail it if
+    its outputs differ between the runs (requires ``hermetic``)."""
 
     def __post_init__(self) -> None:
         if self.jobs < 1:
             raise ValueError("jobs must be >= 1")
         if self.strict and not self.hermetic:
             raise ValueError("strict mode requires hermetic mode")
+        if self.verify and not self.hermetic:
+            raise ValueError("verify mode requires hermetic mode")
 
 
 EventSink = Callable[[TaskReport], None]
@@ -129,7 +134,7 @@ class Executor:
         task = self.cfg.tasks[name]
         root = self.cfg.root
         fp = fingerprint(task, digest_inputs(root, task.inputs), dep_fps)
-        if self.options.use_cache:
+        if self.options.use_cache and not self.options.verify:
             hit = self.cache.restore(fp, root, task.outputs)
             if hit is not None:
                 return TaskReport(
@@ -141,9 +146,10 @@ class Executor:
         sbx = create_sandbox(root, self._sandbox_files(task), self.cache.directory / "sandbox")
         try:
             result = run_task(task, sbx.path)
-            report, manifest = self._finish(
-                task, fp, sbx.path, result, audit(sbx, task.outputs) if result.ok else Audit()
-            )
+            aud = audit(sbx, task.outputs) if result.ok else Audit()
+            verify = result.ok and self.options.verify
+            unstable = self._rerun_and_compare(task, sbx.path) if verify else []
+            report, manifest = self._finish(task, fp, sbx.path, result, aud, unstable)
             if manifest is not None:
                 # Outputs leave the sandbox only through the CAS, so the project sees
                 # exactly the bytes a later cache hit would restore.
@@ -151,6 +157,21 @@ class Executor:
             return report
         finally:
             sbx.remove()
+
+    def _rerun_and_compare(self, task: Task, first: Path) -> list[str]:
+        """Run ``task`` again in a fresh sandbox; return the outputs that differ."""
+        other = create_sandbox(
+            self.cfg.root, self._sandbox_files(task), self.cache.directory / "sandbox"
+        )
+        try:
+            again = run_task(task, other.path)
+            if not again.ok:
+                return [f"<second run failed: {_failure_reason(task, again)}>"]
+            a = digest_inputs(first, task.outputs)
+            b = digest_inputs(other.path, task.outputs)
+            return sorted(p for p in a.keys() | b.keys() if a.get(p) != b.get(p))
+        finally:
+            other.remove()
 
     def _sandbox_files(self, task: Task) -> list[str]:
         root = self.cfg.root
@@ -160,7 +181,13 @@ class Executor:
         return sorted(files)
 
     def _finish(
-        self, task: Task, fp: str, workspace: Path, result: RunResult, aud: Audit
+        self,
+        task: Task,
+        fp: str,
+        workspace: Path,
+        result: RunResult,
+        aud: Audit,
+        unstable: list[str] | None = None,
     ) -> tuple[TaskReport, Manifest | None]:
         """Turn a finished run into a report; successful runs are stored in the cache."""
         base = TaskReport(
@@ -172,6 +199,8 @@ class Executor:
         missing = [p for p in task.outputs if not expand_globs(workspace, [p])]
         if missing:
             return replace(base, reason=f"declared outputs not produced: {missing}"), None
+        if unstable:
+            return replace(base, reason=f"non-deterministic outputs: {unstable}"), None
         if self.options.strict and not aud.clean:
             reason = "hermeticity violations: " + "; ".join(aud.messages())
             return replace(base, reason=reason), None
