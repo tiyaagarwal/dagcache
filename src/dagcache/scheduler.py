@@ -20,12 +20,16 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from pathlib import Path
 
+from dagcache.action_cache import Manifest
 from dagcache.cache import LocalCache
 from dagcache.config import Config, Task
 from dagcache.graph import Graph
 from dagcache.hashing import digest_inputs, expand_globs, fingerprint
+from dagcache.outputs import restore_outputs
 from dagcache.runner import RunResult, run_task
+from dagcache.sandbox import Audit, audit, create_sandbox
 
 
 class Status(StrEnum):
@@ -45,6 +49,8 @@ class TaskReport:
     stdout: bytes = b""
     stderr: bytes = b""
     reason: str = ""
+    violations: tuple[str, ...] = ()
+    """Hermeticity problems found by the sandbox audit (hermetic mode only)."""
 
 
 @dataclass
@@ -67,10 +73,16 @@ class Options:
     """When false, cached results are ignored (but fresh results are still stored)."""
     keep_going: bool = False
     """When false, no new task is started after the first failure."""
+    hermetic: bool = False
+    """Run each task in a sandbox holding only its declared inputs and direct deps' outputs."""
+    strict: bool = False
+    """Fail tasks whose sandbox audit finds violations (requires ``hermetic``)."""
 
     def __post_init__(self) -> None:
         if self.jobs < 1:
             raise ValueError("jobs must be >= 1")
+        if self.strict and not self.hermetic:
+            raise ValueError("strict mode requires hermetic mode")
 
 
 EventSink = Callable[[TaskReport], None]
@@ -124,25 +136,50 @@ class Executor:
                     name, Status.CACHED, fp, exit_code=hit.manifest.exit_code,
                     stdout=hit.stdout, stderr=hit.stderr,
                 )
-        result = run_task(task, root)
+        if not self.options.hermetic:
+            return self._finish(task, fp, root, run_task(task, root), Audit())[0]
+        sbx = create_sandbox(root, self._sandbox_files(task), self.cache.directory / "sandbox")
+        try:
+            result = run_task(task, sbx.path)
+            report, manifest = self._finish(
+                task, fp, sbx.path, result, audit(sbx, task.outputs) if result.ok else Audit()
+            )
+            if manifest is not None:
+                # Outputs leave the sandbox only through the CAS, so the project sees
+                # exactly the bytes a later cache hit would restore.
+                restore_outputs(root, manifest.outputs, self.cache.cas, patterns=task.outputs)
+            return report
+        finally:
+            sbx.remove()
+
+    def _sandbox_files(self, task: Task) -> list[str]:
+        root = self.cfg.root
+        files = set(expand_globs(root, task.inputs))
+        for d in task.deps:
+            files.update(expand_globs(root, self.cfg.tasks[d].outputs))
+        return sorted(files)
+
+    def _finish(
+        self, task: Task, fp: str, workspace: Path, result: RunResult, aud: Audit
+    ) -> tuple[TaskReport, Manifest | None]:
+        """Turn a finished run into a report; successful runs are stored in the cache."""
+        base = TaskReport(
+            task.name, Status.FAILED, fp, exit_code=result.exit_code, stdout=result.stdout,
+            stderr=result.stderr, violations=tuple(aud.messages()),
+        )
         if not result.ok:
-            return TaskReport(
-                name, Status.FAILED, fp, exit_code=result.exit_code, stdout=result.stdout,
-                stderr=result.stderr, reason=_failure_reason(task, result),
-            )
-        missing = [p for p in task.outputs if not expand_globs(root, [p])]
+            return replace(base, reason=_failure_reason(task, result)), None
+        missing = [p for p in task.outputs if not expand_globs(workspace, [p])]
         if missing:
-            return TaskReport(
-                name, Status.FAILED, fp, exit_code=0, stdout=result.stdout,
-                stderr=result.stderr, reason=f"declared outputs not produced: {missing}",
-            )
-        self.cache.store(
-            fp, root, task.outputs, stdout=result.stdout, stderr=result.stderr,
+            return replace(base, reason=f"declared outputs not produced: {missing}"), None
+        if self.options.strict and not aud.clean:
+            reason = "hermeticity violations: " + "; ".join(aud.messages())
+            return replace(base, reason=reason), None
+        manifest = self.cache.store(
+            fp, workspace, task.outputs, stdout=result.stdout, stderr=result.stderr,
             exit_code=result.exit_code, duration_s=result.duration_s,
         )
-        return TaskReport(
-            name, Status.BUILT, fp, exit_code=0, stdout=result.stdout, stderr=result.stderr
-        )
+        return replace(base, status=Status.BUILT), manifest
 
     # -- scheduler side ----------------------------------------------------------------
 
