@@ -136,3 +136,22 @@ def test_cache_dir_is_never_captured_as_output(ws: Path) -> None:
     assert all(not o.path.startswith(CACHE_DIR_NAME) for o in m.outputs)
     assert {o.path for o in m.outputs} == {"out/a.txt", "out/b.txt"}
     assert os.path.isdir(cache.directory)
+
+
+def test_stats_bump_is_thread_safe() -> None:
+    import threading
+
+    from dagcache.cache import CacheStats
+
+    stats = CacheStats()
+
+    def work() -> None:
+        for _ in range(2000):
+            stats.bump("hits")
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert stats.hits == 16000
