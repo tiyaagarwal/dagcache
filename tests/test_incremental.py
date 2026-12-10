@@ -152,3 +152,14 @@ def test_corrupt_cache_blob_causes_rebuild_not_failure(tmp_path: Path) -> None:
     assert report.ok
     assert (tmp_path / "build/all.txt").read_text() == "2\nhello\n"
     assert report.names(Status.BUILT)
+
+
+def test_identical_actions_share_one_cache_entry(tmp_path: Path) -> None:
+    # The task name is deliberately not part of the fingerprint: two tasks with the same
+    # command, env, inputs and outputs are the same action, so the second is a hit.
+    toml = '[task.a]\ncmd = "echo hi > o.txt"\noutputs = ["o.txt"]\n' \
+           '[task.b]\ncmd = "echo hi > o.txt"\noutputs = ["o.txt"]\n'
+    report = build(parse_config(toml, tmp_path), jobs=1)
+    assert report.tasks["a"].status is Status.BUILT
+    assert report.tasks["b"].status is Status.CACHED
+    assert report.tasks["a"].fingerprint == report.tasks["b"].fingerprint
