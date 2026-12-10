@@ -35,16 +35,16 @@ local + remote caches. Pure standard library at runtime; Python >= 3.11.
 - [x] Output capture/restore incl. file modes
 - [x] Corruption handling (bad blob -> treat as miss)
 
-### Wed - execution
+### Wed - execution (done Thu; Wed session was missed)
 - [x] Task runner (subprocess, env, timeouts, stdout/stderr capture)
-- [ ] Parallel scheduler with failure propagation
-- [ ] Cache hit/miss integration tests
-- [ ] Hypothesis tests: scheduler respects deps for random DAGs
+- [x] Parallel scheduler with failure propagation
+- [x] Cache hit/miss integration tests
+- [x] Hypothesis tests: scheduler respects deps for random DAGs
 
 ### Thu - hermeticity
-- [ ] Sandbox dir with declared inputs only
-- [ ] Undeclared-output detection
-- [ ] Non-determinism check (`--verify`: run twice, compare output digests)
+- [x] Sandbox dir with declared inputs only
+- [x] Undeclared-output detection
+- [x] Non-determinism check (`--verify`: run twice, compare output digests)
 
 ### Fri - CLI
 - [ ] `run`, `graph` (dot/mermaid), `explain` (why a task is stale), `clean`
@@ -66,5 +66,8 @@ local + remote caches. Pure standard library at runtime; Python >= 3.11.
 - [ ] Demo script
 
 ## Stretch
+- Early cutoff: key dependents on dep *output digests* rather than dep fingerprints, so
+  a rebuilt dep with byte-identical outputs does not invalidate its dependents.
+- Hardlink/reflink staging for large sandbox inputs instead of copies.
 - Task groups/patterns, `--jobs` auto-tuning, output compression, cache stats command,
   signal handling/cancellation, glob `**` semantics tests, symlink policy.
