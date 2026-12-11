@@ -152,7 +152,9 @@ class Executor:
                 )
         if not self.options.hermetic:
             return self._finish(task, fp, root, run_task(task, root), Audit())[0]
-        sbx = create_sandbox(root, self._sandbox_files(task), self.cache.directory / "sandbox")
+        sbx = create_sandbox(
+            root, self._sandbox_files(task), self.cache.directory / "sandbox", task.outputs
+        )
         try:
             result = run_task(task, sbx.path)
             aud = audit(sbx, task.outputs) if result.ok else Audit()
@@ -170,7 +172,8 @@ class Executor:
     def _rerun_and_compare(self, task: Task, first: Path) -> list[str]:
         """Run ``task`` again in a fresh sandbox; return the outputs that differ."""
         other = create_sandbox(
-            self.cfg.root, self._sandbox_files(task), self.cache.directory / "sandbox"
+            self.cfg.root, self._sandbox_files(task), self.cache.directory / "sandbox",
+            task.outputs,
         )
         try:
             again = run_task(task, other.path)

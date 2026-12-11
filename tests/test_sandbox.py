@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from dagcache.sandbox import Audit, audit, create_sandbox
+from dagcache.sandbox import Audit, audit, create_sandbox, output_dirs
 
 
 def write(root: Path, rel: str, data: str, *, executable: bool = False) -> None:
@@ -93,3 +93,18 @@ def test_input_that_is_also_a_declared_output_may_change(root: Path, tmp_path: P
     sbx = create_sandbox(root, ["src/a.txt"], tmp_path / "sbx")
     sh("rm src/a.txt && echo regenerated > src/a.txt", sbx.path)
     assert audit(sbx, ["src/a.txt"]).clean
+
+
+def test_output_dirs_are_literal_prefixes() -> None:
+    assert output_dirs(["build/gen/*.o", "out/**/x.txt", "top.txt", "a/b/c", "*/x"]) == [
+        "a/b", "build/gen", "out",
+    ]
+
+
+def test_sandbox_precreates_output_directories(tmp_path: Path) -> None:
+    sbx = create_sandbox(tmp_path, [], tmp_path / "sbx", ["build/out.txt", "gen/*.c"])
+    try:
+        assert (sbx.path / "build").is_dir() and (sbx.path / "gen").is_dir()
+        assert not (sbx.path / "build/out.txt").exists()
+    finally:
+        sbx.remove()

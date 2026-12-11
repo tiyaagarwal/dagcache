@@ -56,12 +56,40 @@ class Audit:
         ]
 
 
-def create_sandbox(root: Path, files: Iterable[str], parent: Path) -> Sandbox:
-    """Copy ``files`` (paths relative to ``root``) into a new directory under ``parent``."""
+def output_dirs(patterns: Iterable[str]) -> list[str]:
+    """Directories that must exist for a task to write its declared outputs.
+
+    For each pattern this is the literal directory prefix before the last component and
+    before the first glob metacharacter: ``build/gen/*.o`` needs ``build/gen`` and
+    ``out/**/x`` needs ``out``. The last component is never created, since a pattern may
+    name a file.
+    """
+    dirs: set[str] = set()
+    for pattern in patterns:
+        literal: list[str] = []
+        for part in Path(pattern).parts[:-1]:
+            if any(c in part for c in "*?["):
+                break
+            literal.append(part)
+        if literal:
+            dirs.add("/".join(literal))
+    return sorted(dirs)
+
+
+def create_sandbox(
+    root: Path, files: Iterable[str], parent: Path, output_patterns: Iterable[str] = ()
+) -> Sandbox:
+    """Copy ``files`` (paths relative to ``root``) into a new directory under ``parent``.
+
+    The parent directories of ``output_patterns`` are created too, as a build system
+    would, so ``cmd > build/out.txt`` works without a ``mkdir -p`` in every task.
+    """
     parent.mkdir(parents=True, exist_ok=True)
     path = Path(tempfile.mkdtemp(prefix="sbx-", dir=parent))
     staged: dict[str, str] = {}
     try:
+        for d in output_dirs(output_patterns):
+            (path / d).mkdir(parents=True, exist_ok=True)
         for rel in sorted(set(files)):
             src = root / rel
             dest = path / rel
