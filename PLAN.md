@@ -47,9 +47,10 @@ local + remote caches. Pure standard library at runtime; Python >= 3.11.
 - [x] Non-determinism check (`--verify`: run twice, compare output digests)
 
 ### Fri - CLI
-- [ ] `run`, `graph` (dot/mermaid), `explain` (why a task is stale), `clean`
-- [ ] Structured event log / summary table
-- [ ] CLI integration tests
+- [x] `run`, `graph` (dot/mermaid), `explain` (why a task is stale), `clean`
+- [x] Structured event log / summary table
+- [x] CLI integration tests
+- [x] Sandboxes pre-create declared output directories (found while testing `--verify`)
 
 ### Sat - big feature day
 - [ ] Remote cache server + client, fallback and write-through
