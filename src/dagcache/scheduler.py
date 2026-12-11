@@ -25,8 +25,9 @@ from pathlib import Path
 from dagcache.action_cache import Manifest
 from dagcache.cache import LocalCache
 from dagcache.config import Config, Task
+from dagcache.explain import History, Snapshot
 from dagcache.graph import Graph
-from dagcache.hashing import digest_inputs, expand_globs, fingerprint
+from dagcache.hashing import digest_inputs, expand_globs
 from dagcache.outputs import restore_outputs
 from dagcache.runner import RunResult, run_task
 from dagcache.sandbox import Audit, audit, create_sandbox
@@ -106,8 +107,10 @@ class Executor:
         cache: LocalCache,
         options: Options | None = None,
         on_event: EventSink | None = None,
+        history: History | None = None,
     ) -> None:
         self.cfg = cfg
+        self.history = history
         self.cache = cache
         self.options = options or Options()
         self.graph = Graph.from_config(cfg)
@@ -132,8 +135,14 @@ class Executor:
 
     def _execute_inner(self, name: str, dep_fps: dict[str, str]) -> TaskReport:
         task = self.cfg.tasks[name]
-        root = self.cfg.root
-        fp = fingerprint(task, digest_inputs(root, task.inputs), dep_fps)
+        snap = Snapshot.of(task, digest_inputs(self.cfg.root, task.inputs), dep_fps)
+        report = self._lookup_or_run(task, snap.fingerprint)
+        if self.history is not None and report.status is not Status.FAILED:
+            self.history.save(name, snap)
+        return report
+
+    def _lookup_or_run(self, task: Task, fp: str) -> TaskReport:
+        name, root = task.name, self.cfg.root
         if self.options.use_cache and not self.options.verify:
             hit = self.cache.restore(fp, root, task.outputs)
             if hit is not None:
