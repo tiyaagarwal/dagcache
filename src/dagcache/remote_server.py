@@ -145,6 +145,8 @@ class RemoteCacheServer(ThreadingHTTPServer):
     """Serve the cache stored under ``root``. Port 0 picks a free port."""
 
     daemon_threads = True
+    request_queue_size = 128
+    """socketserver's default listen backlog of 5 resets connections under parallel builds."""
 
     def __init__(
         self,
