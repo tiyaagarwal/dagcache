@@ -1,4 +1,5 @@
-"""Command-line interface: ``dagcache run | graph | explain | affected | clean | serve``.
+"""Command-line interface: ``dagcache run | graph | explain | affected | gc | stats | clean |
+serve``.
 
 Exit codes: 0 success, 1 a task failed (or would re-run, for ``explain --check``),
 2 a usage or configuration error.
@@ -24,6 +25,7 @@ from dagcache.affected import GitError, affected_since
 from dagcache.cache import LocalCache
 from dagcache.config import Config, ConfigError, load_config
 from dagcache.explain import History, explain
+from dagcache.gc import collect
 from dagcache.graph import CycleError, Graph
 from dagcache.hashing import CACHE_DIR_NAME, expand_globs
 from dagcache.remote import RemoteCache
@@ -31,6 +33,7 @@ from dagcache.remote_server import RemoteCacheServer
 from dagcache.render import to_dot, to_mermaid
 from dagcache.report import EventLog, format_summary, summary_event
 from dagcache.scheduler import Executor, Options, Status, TaskReport
+from dagcache.units import format_size, parse_duration, parse_size
 
 CONFIG_NAME = "dagcache.toml"
 REMOTE_ENV = "DAGCACHE_REMOTE"
@@ -181,6 +184,51 @@ def cmd_affected(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cache_dir(args: argparse.Namespace) -> Path:
+    """``--dir`` (e.g. a ``serve`` root) or the current project's ``.dagcache``."""
+    if args.dir:
+        return Path(args.dir)
+    path = Path(args.config) if args.config else find_config(Path.cwd())
+    return path.resolve().parent / CACHE_DIR_NAME
+
+
+def cmd_gc(args: argparse.Namespace) -> int:
+    try:
+        max_bytes = parse_size(args.max_size) if args.max_size else None
+        max_age = parse_duration(args.max_age) if args.max_age else None
+        grace = parse_duration(args.grace)
+    except ValueError as e:
+        raise UsageError(str(e)) from e
+    if max_bytes is None and max_age is None and not args.orphans_only:
+        raise UsageError("give --max-size and/or --max-age (or --orphans-only)")
+    r = collect(_cache_dir(args), max_bytes=max_bytes, max_age_s=max_age, grace_s=grace,
+                dry_run=args.dry_run)
+    verb = "would remove" if args.dry_run else "removed"
+    sys.stdout.write(
+        f"{verb} {len(r.entries_removed)} of {r.entries_before} action(s), "
+        f"{r.blobs_removed} blob(s) ({format_size(r.bytes_freed)}) and "
+        f"{r.temp_files_removed} temp file(s); {format_size(r.bytes_kept)} kept\n"
+    )
+    return 0
+
+
+def cmd_stats(args: argparse.Namespace) -> int:
+    directory = _cache_dir(args)
+    cache = LocalCache(directory)
+    store = cache.cas.stats()
+    entries = cache.ac.fingerprints()
+    used = [t for t in (cache.ac.last_used(f) for f in entries) if t is not None]
+    doc = {"directory": str(directory), "actions": len(entries), "blobs": store.blobs,
+           "bytes": store.bytes, "oldest_use": min(used, default=None),
+           "newest_use": max(used, default=None)}
+    if args.json:
+        sys.stdout.write(json.dumps(doc, indent=2) + "\n")
+    else:
+        sys.stdout.write(f"{directory}: {len(entries)} action(s), {store.blobs} blob(s), "
+                         f"{format_size(store.bytes)}\n")
+    return 0
+
+
 def cmd_clean(args: argparse.Namespace) -> int:
     cfg = _load(args)
     cache_dir = cfg.root / CACHE_DIR_NAME
@@ -263,6 +311,22 @@ def build_parser() -> argparse.ArgumentParser:
     aff.add_argument("--why", action="store_true", help="show why each task is affected")
     aff.add_argument("--json", action="store_true", help="machine-readable output")
     aff.set_defaults(func=cmd_affected)
+
+    gc = sub.add_parser("gc", help="shrink the cache: drop old and least-recently-used actions")
+    gc.add_argument("--max-size", metavar="SIZE", help="size budget, e.g. 500M or 2G")
+    gc.add_argument("--max-age", metavar="AGE", help="drop actions unused for AGE, e.g. 7d")
+    gc.add_argument("--orphans-only", action="store_true",
+                    help="only delete blobs no action references")
+    gc.add_argument("--grace", default="1h", metavar="AGE",
+                    help="never delete unreferenced blobs younger than this (default: 1h)")
+    gc.add_argument("-n", "--dry-run", action="store_true", help="report, delete nothing")
+    gc.add_argument("--dir", help="cache directory (default: this project's .dagcache)")
+    gc.set_defaults(func=cmd_gc)
+
+    stats = sub.add_parser("stats", help="show cache size")
+    stats.add_argument("--dir", help="cache directory (default: this project's .dagcache)")
+    stats.add_argument("--json", action="store_true")
+    stats.set_defaults(func=cmd_stats)
 
     clean = sub.add_parser("clean", help="delete the local cache")
     clean.add_argument("targets", nargs="*", help="with --outputs: only these tasks' outputs")
