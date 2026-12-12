@@ -1,12 +1,16 @@
-"""Command-line interface: ``dagcache run | graph | explain | clean``.
+"""Command-line interface: ``dagcache run | graph | explain | clean | serve``.
 
 Exit codes: 0 success, 1 a task failed (or would re-run, for ``explain --check``),
 2 a usage or configuration error.
+
+The remote cache URL comes from ``--remote-cache`` or ``$DAGCACHE_REMOTE``; its token
+only from ``$DAGCACHE_REMOTE_TOKEN`` so it never shows up in process listings.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 from collections.abc import Sequence
@@ -20,11 +24,15 @@ from dagcache.config import Config, ConfigError, load_config
 from dagcache.explain import History, explain
 from dagcache.graph import CycleError, Graph
 from dagcache.hashing import CACHE_DIR_NAME, expand_globs
+from dagcache.remote import RemoteCache
+from dagcache.remote_server import RemoteCacheServer
 from dagcache.render import to_dot, to_mermaid
 from dagcache.report import EventLog, format_summary, summary_event
 from dagcache.scheduler import Executor, Options, Status, TaskReport
 
 CONFIG_NAME = "dagcache.toml"
+REMOTE_ENV = "DAGCACHE_REMOTE"
+TOKEN_ENV = "DAGCACHE_REMOTE_TOKEN"
 
 
 class UsageError(Exception):
@@ -61,9 +69,22 @@ def _print_failure(r: TaskReport, out: IO[str]) -> None:
             out.write(f"[{label}]\n{text}\n")
 
 
+def _remote(args: argparse.Namespace) -> RemoteCache | None:
+    url = args.remote_cache or os.environ.get(REMOTE_ENV)
+    if not url:
+        return None
+    try:
+        return RemoteCache(url, token=os.environ.get(TOKEN_ENV) or None,
+                           timeout=args.remote_timeout)
+    except ValueError as e:
+        raise UsageError(str(e)) from e
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = _load(args)
-    cache = LocalCache.for_project(cfg.root)
+    cache = LocalCache.for_project(
+        cfg.root, remote=_remote(args), remote_write=not args.remote_read_only
+    )
     try:
         options = Options(
             jobs=args.jobs if args.jobs is not None else Options().jobs,
@@ -92,6 +113,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             log.write(summary_event(report, cache.stats))
     for name in report.names(Status.FAILED):
         _print_failure(report.tasks[name], sys.stderr)
+    if cache.stats.remote_errors:
+        state = "disabled after" if cache.remote_disabled_reason else "had"
+        sys.stderr.write(
+            f"dagcache: warning: remote cache {state} {cache.stats.remote_errors} error(s); "
+            f"last: {cache.last_remote_error}\n"
+        )
     if args.events != "-":
         sys.stdout.write(format_summary(report, cache.stats))
     return 0 if report.ok else 1
@@ -141,6 +168,23 @@ def cmd_clean(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    token = os.environ.get(TOKEN_ENV) or None
+    if token is None and args.host not in ("127.0.0.1", "localhost", "::1"):
+        raise UsageError(f"refusing to serve on {args.host} without ${TOKEN_ENV} set")
+    server = RemoteCacheServer(Path(args.root), args.host, args.port, token=token,
+                               max_body=args.max_body_mb << 20, verbose=args.verbose)
+    sys.stderr.write(f"dagcache: serving {args.root} at {server.url}\n")
+    sys.stderr.flush()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dagcache", description=__doc__.splitlines()[0])
     p.add_argument("--version", action="version", version=f"dagcache {__version__}")
@@ -161,6 +205,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--events", metavar="FILE",
                      help="write a JSON-lines event log to FILE ('-' for stdout)")
     run.add_argument("-q", "--quiet", action="store_true", help="no per-task progress lines")
+    run.add_argument("--remote-cache", metavar="URL",
+                     help=f"remote cache server (default: ${REMOTE_ENV})")
+    run.add_argument("--remote-read-only", action="store_true",
+                     help="fetch from the remote cache but never upload")
+    run.add_argument("--remote-timeout", type=float, default=10.0, metavar="SECONDS",
+                     help="per-request remote timeout (default: 10)")
     run.set_defaults(func=cmd_run)
 
     graph = sub.add_parser("graph", help="print the task graph")
@@ -178,6 +228,15 @@ def build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--outputs", action="store_true",
                        help="also delete declared output files from the working tree")
     clean.set_defaults(func=cmd_clean)
+
+    serve = sub.add_parser("serve", help="run a remote cache server")
+    serve.add_argument("root", help="directory to store the shared cache in")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--max-body-mb", type=int, default=512,
+                       help="largest accepted upload in MiB (default: 512)")
+    serve.add_argument("-v", "--verbose", action="store_true", help="log every request")
+    serve.set_defaults(func=cmd_serve)
     return p
 
 

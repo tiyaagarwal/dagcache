@@ -73,6 +73,7 @@ class LocalCache:
         self._remote_lock = threading.Lock()
         self._consecutive_errors = 0
         self.remote_disabled_reason: str | None = None
+        self.last_remote_error: str | None = None
 
     @classmethod
     def for_project(
@@ -93,6 +94,7 @@ class LocalCache:
     def _remote_failed(self, err: RemoteError) -> None:
         self.stats.bump("remote_errors")
         with self._remote_lock:
+            self.last_remote_error = str(err)
             self._consecutive_errors += 1
             if self._consecutive_errors >= self.max_remote_errors:
                 self.remote_disabled_reason = str(err)
