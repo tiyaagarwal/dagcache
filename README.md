@@ -31,6 +31,7 @@ dagcache explain                  # which tasks would re-run, and why (no comman
 dagcache explain --check          # exit 1 if anything is stale (useful in CI)
 dagcache graph --format mermaid   # or dot (the default)
 dagcache clean --outputs          # delete .dagcache and declared output files
+dagcache run --early-cutoff       # skip dependents when a re-run produced identical outputs
 dagcache run --watch              # rebuild whenever an input or dagcache.toml changes
 dagcache run --timings            # print the critical path and achieved parallelism
 dagcache run --profile trace.json # Chrome/Perfetto trace of the build
@@ -95,3 +96,14 @@ trigger itself. `run --timings` reports the critical path (the longest dependenc
 duration, a lower bound on wall time at any parallelism), total work and achieved
 parallelism; `--profile` writes the same build as a trace for `chrome://tracing` or
 Perfetto, with one lane per concurrently busy worker.
+
+## Early cutoff
+
+By default a task's fingerprint includes its dependencies' fingerprints, so any change
+upstream re-runs everything downstream. With `--early-cutoff` a dependent records its
+dependencies' *output digests* instead: if `norm` re-runs after a reordered input but
+writes byte-identical `norm.txt`, every task after it stays cached (see
+`tests/test_early_cutoff.py`, which also checks that the cutoff can stop mid-chain and
+that real changes still propagate). It is opt-in because it is only sound when tasks
+affect each other solely through declared outputs, which `--strict` enforces. Pass the
+same flag to `explain` so its predictions match.
