@@ -16,7 +16,7 @@ import os
 import shutil
 import sys
 from collections.abc import Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import IO
 
@@ -35,6 +35,7 @@ from dagcache.report import EventLog, format_summary, summary_event
 from dagcache.scheduler import Executor, Options, Status, TaskReport
 from dagcache.timing import analyse, chrome_trace, format_timing
 from dagcache.units import format_size, parse_duration, parse_size
+from dagcache.watch import Signature, Watcher, watched_files
 
 CONFIG_NAME = "dagcache.toml"
 REMOTE_ENV = "DAGCACHE_REMOTE"
@@ -54,8 +55,7 @@ def find_config(start: Path) -> Path:
 
 
 def _load(args: argparse.Namespace) -> Config:
-    path = Path(args.config) if args.config else find_config(Path.cwd())
-    cfg = load_config(path)
+    cfg = load_config(_config_path(args))
     Graph.from_config(cfg)  # surface cycles before doing any work
     unknown = sorted(set(args.targets) - set(cfg.tasks))
     if unknown:
@@ -86,8 +86,45 @@ def _remote(args: argparse.Namespace) -> RemoteCache | None:
         raise UsageError(str(e)) from e
 
 
+def _config_path(args: argparse.Namespace) -> Path:
+    return Path(args.config) if args.config else find_config(Path.cwd())
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = _load(args)
+    if args.watch:
+        return _watch(args, cfg)
+    return _build(args, cfg)
+
+
+def _watch(args: argparse.Namespace, cfg: Config) -> int:
+    if args.since:
+        raise UsageError("--watch cannot be combined with --since")
+    config_path = _config_path(args)
+    code = 0
+
+    def snapshot() -> Signature:
+        tasks = Graph.from_config(cfg).closure(args.targets) if args.targets else None
+        return watched_files(cfg, config_path, tasks)
+
+    def build(changed: list[str]) -> None:
+        nonlocal cfg, code
+        if changed:
+            shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+            sys.stderr.write(f"dagcache: change detected: {shown}\n")
+            try:
+                cfg = _load(args)
+            except (UsageError, ConfigError, CycleError) as e:
+                sys.stderr.write(f"dagcache: error: {e} (keeping the previous config)\n")
+        code = _build(args, cfg)
+        sys.stderr.write("dagcache: watching for changes (Ctrl-C to stop)\n")
+
+    with suppress(KeyboardInterrupt):
+        Watcher(snapshot, build, interval_s=args.interval).run(max_builds=args.max_builds)
+    return code
+
+
+def _build(args: argparse.Namespace, cfg: Config) -> int:
     targets: list[str] | None = args.targets or None
     if args.since:
         hit = affected_since(cfg, args.since).tasks
@@ -194,8 +231,7 @@ def _cache_dir(args: argparse.Namespace) -> Path:
     """``--dir`` (e.g. a ``serve`` root) or the current project's ``.dagcache``."""
     if args.dir:
         return Path(args.dir)
-    path = Path(args.config) if args.config else find_config(Path.cwd())
-    return path.resolve().parent / CACHE_DIR_NAME
+    return _config_path(args).resolve().parent / CACHE_DIR_NAME
 
 
 def cmd_gc(args: argparse.Namespace) -> int:
@@ -295,6 +331,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="print the critical path and achieved parallelism")
     run.add_argument("--profile", metavar="FILE",
                      help="write a Chrome/Perfetto trace of the build to FILE")
+    run.add_argument("-w", "--watch", action="store_true",
+                     help="rebuild whenever an input or the config changes")
+    run.add_argument("--interval", type=float, default=0.5, metavar="SECONDS",
+                     help="watch polling interval (default: 0.5)")
+    run.add_argument("--max-builds", type=int, help=argparse.SUPPRESS)  # for tests
     run.add_argument("--since", metavar="REV",
                      help="only build tasks affected by git changes since REV")
     run.add_argument("--remote-cache", metavar="URL",
