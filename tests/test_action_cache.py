@@ -155,3 +155,19 @@ def test_json_roundtrip_property(
         duration_s=duration,
     )
     assert Manifest.from_json(json.loads(json.dumps(m.to_json()))) == m
+
+
+def test_output_key_ignores_logs_and_timing_but_not_outputs() -> None:
+    d1, d2 = "1" * 64, "2" * 64
+    base = Manifest((OutputEntry("a", d1, False, 1), OutputEntry("b", d2, True, 1)),
+                    d1, d1, 0, 1.0)
+    same = Manifest((OutputEntry("b", d2, True, 1), OutputEntry("a", d1, False, 1)),
+                    d2, d2, 0, 9.0)
+    assert base.output_key() == same.output_key()
+    for outs in [
+        (OutputEntry("a", d2, False, 1), OutputEntry("b", d2, True, 1)),  # content
+        (OutputEntry("a", d1, True, 1), OutputEntry("b", d2, True, 1)),  # mode
+        (OutputEntry("c", d1, False, 1), OutputEntry("b", d2, True, 1)),  # path
+        (OutputEntry("a", d1, False, 1),),  # missing output
+    ]:
+        assert Manifest(outs, d1, d1, 0, 1.0).output_key() != base.output_key()

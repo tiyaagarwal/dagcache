@@ -10,6 +10,7 @@ a cache miss: a cache must never be able to make a build fail.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -43,6 +44,17 @@ class Manifest:
     stderr_digest: str
     exit_code: int
     duration_s: float
+
+    def output_key(self) -> str:
+        """Digest of the output tree alone (paths, contents, modes).
+
+        Two runs that produce byte-identical outputs share an output key even when their
+        fingerprints differ; this is what early cutoff keys dependents on.
+        """
+        h = hashlib.sha256(b"outputs-v1\0")
+        for o in sorted(self.outputs, key=lambda o: o.path):
+            h.update(f"{o.path}\0{o.digest}\0{'x' if o.executable else '-'}\n".encode())
+        return h.hexdigest()
 
     def blob_digests(self) -> set[str]:
         return {o.digest for o in self.outputs} | {self.stdout_digest, self.stderr_digest}
