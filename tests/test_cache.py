@@ -155,3 +155,20 @@ def test_stats_bump_is_thread_safe() -> None:
     for t in threads:
         t.join()
     assert stats.hits == 16000
+
+
+def test_hit_refreshes_last_used(ws: Path) -> None:
+    cache = LocalCache.for_project(ws)
+    populate(cache, ws)
+    path = cache.ac._path(FP)
+    os.utime(path, (1_000_000, 1_000_000))
+    assert cache.ac.last_used(FP) == 1_000_000
+    assert cache.restore(FP, ws, ["out/*"]) is not None
+    used = cache.ac.last_used(FP)
+    assert used is not None and used > 1_000_000
+
+
+def test_touch_and_last_used_of_missing_entry(tmp_path: Path) -> None:
+    cache = LocalCache(tmp_path)
+    cache.ac.touch(FP)  # no error
+    assert cache.ac.last_used(FP) is None

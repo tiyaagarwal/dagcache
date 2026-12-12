@@ -9,6 +9,7 @@ a cache miss: a cache must never be able to make a build fail.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -146,6 +147,17 @@ class ActionCache:
         except FileNotFoundError:
             return False
         return True
+
+    def touch(self, fingerprint: str) -> None:
+        """Mark an entry as just used (its mtime is the LRU clock for garbage collection)."""
+        with contextlib.suppress(FileNotFoundError):
+            os.utime(self._path(fingerprint))
+
+    def last_used(self, fingerprint: str) -> float | None:
+        try:
+            return self._path(fingerprint).stat().st_mtime
+        except FileNotFoundError:
+            return None
 
     def fingerprints(self) -> list[str]:
         if not self.root.is_dir():

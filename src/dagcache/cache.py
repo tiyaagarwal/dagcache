@@ -208,5 +208,6 @@ class LocalCache:
             self._evict(fingerprint, None)
             self.stats.bump("misses")
             return None
+        self.ac.touch(fingerprint)
         self.stats.bump("hits")
         return CacheHit(manifest=manifest, stdout=stdout, stderr=stderr)
