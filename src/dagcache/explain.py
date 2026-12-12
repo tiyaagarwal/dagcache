@@ -138,7 +138,12 @@ class Explanation:
 
 
 def explain(
-    cfg: Config, cache: LocalCache, history: History, targets: Iterable[str] | None = None
+    cfg: Config,
+    cache: LocalCache,
+    history: History,
+    targets: Iterable[str] | None = None,
+    *,
+    early_cutoff: bool = False,
 ) -> dict[str, Explanation]:
     """Predict, without running anything, which tasks would re-run and why.
 
@@ -149,14 +154,18 @@ def explain(
     graph = Graph.from_config(cfg)
     wanted = graph.closure(targets if targets is not None else cfg.tasks)
     result: dict[str, Explanation] = {}
-    fps: dict[str, str] = {}
+    keys: dict[str, str] = {}
     for name in graph.order:
         if name not in wanted:
             continue
         task = cfg.tasks[name]
-        deps = {d: fps[d] for d in task.deps}
+        deps = {d: keys[d] for d in task.deps}
         current = Snapshot.of(task, digest_inputs(cfg.root, task.inputs), deps)
-        fps[name] = current.fingerprint
+        keys[name] = current.fingerprint
+        if early_cutoff:
+            manifest = cache.peek(current.fingerprint)
+            if manifest is not None:
+                keys[name] = f"out:{manifest.output_key()}"
         stale = [d for d in task.deps if result[d].reasons]
         reasons: list[str] = []
         if stale or cache.peek(current.fingerprint) is None:

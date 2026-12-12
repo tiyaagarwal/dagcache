@@ -54,6 +54,14 @@ class TaskReport:
     """Hermeticity problems found by the sandbox audit (hermetic mode only)."""
     start_s: float = 0.0
     """When the task started, in seconds since the build started (0 for skipped tasks)."""
+    output_key: str | None = None
+    """Digest of the task's output tree (see :meth:`Manifest.output_key`)."""
+
+    def dep_key(self, early_cutoff: bool) -> str:
+        """What a dependent's fingerprint records about this task."""
+        if early_cutoff and self.output_key is not None:
+            return f"out:{self.output_key}"
+        return self.fingerprint or ""
 
 
 @dataclass
@@ -83,6 +91,10 @@ class Options:
     verify: bool = False
     """Ignore cached results, run every task twice in separate sandboxes and fail it if
     its outputs differ between the runs (requires ``hermetic``)."""
+    early_cutoff: bool = False
+    """Key dependents on their dependencies' output digests instead of fingerprints, so a
+    dependency that re-runs but produces identical outputs does not invalidate them.
+    Sound when tasks influence each other only through declared outputs (``strict``)."""
 
     def __post_init__(self) -> None:
         if self.jobs < 1:
@@ -153,7 +165,7 @@ class Executor:
             if hit is not None:
                 return TaskReport(
                     name, Status.CACHED, fp, exit_code=hit.manifest.exit_code,
-                    stdout=hit.stdout, stderr=hit.stderr,
+                    stdout=hit.stdout, stderr=hit.stderr, output_key=hit.manifest.output_key(),
                 )
         if not self.options.hermetic:
             return self._finish(task, fp, root, run_task(task, root), Audit())[0]
@@ -225,7 +237,7 @@ class Executor:
             fp, workspace, task.outputs, stdout=result.stdout, stderr=result.stderr,
             exit_code=result.exit_code, duration_s=result.duration_s,
         )
-        return replace(base, status=Status.BUILT), manifest
+        return replace(base, status=Status.BUILT, output_key=manifest.output_key()), manifest
 
     # -- scheduler side ----------------------------------------------------------------
 
@@ -256,7 +268,8 @@ class Executor:
             while ready or running:
                 while ready and not stopped and len(running) < self.options.jobs:
                     _, n = heapq.heappop(ready)
-                    dep_fps = {d: report.tasks[d].fingerprint or "" for d in self.graph.deps[n]}
+                    cutoff = self.options.early_cutoff
+                    dep_fps = {d: report.tasks[d].dep_key(cutoff) for d in self.graph.deps[n]}
                     running[pool.submit(self._execute, n, dep_fps)] = n
                 if not running:
                     break

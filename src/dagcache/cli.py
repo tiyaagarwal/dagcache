@@ -140,7 +140,7 @@ def _build(args: argparse.Namespace, cfg: Config) -> int:
             jobs=args.jobs if args.jobs is not None else Options().jobs,
             use_cache=not args.no_cache,
             keep_going=args.keep_going, hermetic=args.hermetic or args.strict or args.verify,
-            strict=args.strict, verify=args.verify,
+            strict=args.strict, verify=args.verify, early_cutoff=args.early_cutoff,
         )
     except ValueError as e:
         raise UsageError(str(e)) from e
@@ -188,7 +188,8 @@ def cmd_graph(args: argparse.Namespace) -> int:
 
 def cmd_explain(args: argparse.Namespace) -> int:
     cfg = _load(args)
-    result = explain(cfg, LocalCache.for_project(cfg.root), _history(cfg), args.targets or None)
+    result = explain(cfg, LocalCache.for_project(cfg.root), _history(cfg), args.targets or None,
+                     early_cutoff=args.early_cutoff)
     stale = 0
     for name in Graph.from_config(cfg).order:
         if name not in result:
@@ -324,6 +325,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="fail tasks with hermeticity violations (implies --hermetic)")
     run.add_argument("--verify", action="store_true",
                      help="run each task twice and fail on differing outputs (implies --hermetic)")
+    run.add_argument("--early-cutoff", action="store_true",
+                     help="don't re-run dependents of a task whose outputs did not change")
     run.add_argument("--events", metavar="FILE",
                      help="write a JSON-lines event log to FILE ('-' for stdout)")
     run.add_argument("-q", "--quiet", action="store_true", help="no per-task progress lines")
@@ -354,6 +357,8 @@ def build_parser() -> argparse.ArgumentParser:
     exp = sub.add_parser("explain", help="say which tasks would re-run and why")
     exp.add_argument("targets", nargs="*")
     exp.add_argument("--check", action="store_true", help="exit 1 if anything would re-run")
+    exp.add_argument("--early-cutoff", action="store_true",
+                     help="predict as run --early-cutoff would build")
     exp.set_defaults(func=cmd_explain)
 
     aff = sub.add_parser("affected", help="list tasks affected by git changes since REV")
