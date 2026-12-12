@@ -48,7 +48,9 @@ def summary_event(report: BuildReport, stats: CacheStats) -> dict[str, Any]:
         "wall_s": round(report.wall_s, 6),
         "counts": counts,
         "cache": {"hits": stats.hits, "misses": stats.misses, "stores": stats.stores,
-                  "evicted_corrupt": stats.evicted_corrupt},
+                  "evicted_corrupt": stats.evicted_corrupt, "remote_hits": stats.remote_hits,
+                  "remote_uploads": stats.remote_uploads,
+                  "remote_errors": stats.remote_errors},
     }
 
 
@@ -82,6 +84,8 @@ def format_summary(report: BuildReport, stats: CacheStats) -> str:
     parts = [f"{len(report.names(s))} {s}" for s in Status if report.names(s)]
     looked_up = stats.hits + stats.misses
     hit_rate = f", cache hit rate {stats.hits / looked_up:.0%}" if looked_up else ""
+    if stats.remote_hits or stats.remote_uploads:
+        hit_rate += f" ({stats.remote_hits} from remote, {stats.remote_uploads} uploaded)"
     verdict = "OK" if report.ok else "FAILED"
     lines.append(f"{verdict}: {', '.join(parts) or 'nothing to do'} "
                  f"in {report.wall_s:.2f}s{hit_rate}")
