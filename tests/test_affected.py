@@ -1,11 +1,13 @@
 """affected: changed paths -> directly affected tasks -> transitive dependents."""
 
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from dagcache.affected import GitError, affected_since, affected_tasks, changed_files
+from dagcache.cli import main
 from dagcache.config import Config, parse_config
 
 CONFIG = """
@@ -133,3 +135,83 @@ def test_option_like_revision_is_rejected(repo: Path) -> None:
 def test_not_a_repository(tmp_path: Path) -> None:
     with pytest.raises(GitError):
         changed_files(tmp_path, "HEAD")
+
+
+# -- CLI ---------------------------------------------------------------------------------
+
+CLI_CONFIG = """
+[task.up]
+cmd = "tr a-z A-Z < src/a.txt > out/up.txt"
+inputs = ["src/a.txt"]
+outputs = ["out/up.txt"]
+
+[task.twice]
+cmd = "cat out/up.txt out/up.txt > out/twice.txt"
+inputs = ["out/up.txt"]
+outputs = ["out/twice.txt"]
+deps = ["up"]
+
+[task.other]
+cmd = "cp src/b.txt out/b.txt"
+inputs = ["src/b.txt"]
+outputs = ["out/b.txt"]
+"""
+
+
+@pytest.fixture
+def cli_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "cli"
+    for rel, text in {"dagcache.toml": CLI_CONFIG, "src/a.txt": "a\n", "src/b.txt": "b\n",
+                      ".gitignore": "out/\n.dagcache/\n"}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    (root / "out").mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "base")
+    monkeypatch.chdir(root)
+    return root
+
+
+def test_cli_affected_lists_and_explains(
+    cli_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["affected", "--since", "HEAD"]) == 0
+    assert capsys.readouterr().out == ""
+    (cli_repo / "src/a.txt").write_text("changed\n")
+    assert main(["affected", "--since", "HEAD"]) == 0
+    assert capsys.readouterr().out == "up\ntwice\n"
+    assert main(["affected", "--since", "HEAD", "--why"]) == 0
+    assert capsys.readouterr().out == (
+        "up\tchanged: src/a.txt\ntwice\tdepends on an affected task\n"
+    )
+    assert main(["affected", "--since", "HEAD", "--json", "twice"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc == {"since": "HEAD", "tasks": ["twice"], "config_changed": False, "direct": {}}
+
+
+def test_cli_affected_config_change(cli_repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (cli_repo / "dagcache.toml").write_text(CLI_CONFIG + "\n# tweak\n")
+    assert main(["affected", "--since", "HEAD", "--why"]) == 0
+    assert "other\tdagcache.toml changed" in capsys.readouterr().out
+
+
+def test_cli_run_since_builds_only_affected(
+    cli_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["run", "-q", "--since", "HEAD"]) == 0
+    assert "nothing affected since HEAD" in capsys.readouterr().out
+    (cli_repo / "src/b.txt").write_text("B\n")
+    assert main(["run", "-q", "--since", "HEAD"]) == 0
+    assert "OK: 1 built" in capsys.readouterr().out
+    assert (cli_repo / "out/b.txt").read_text() == "B\n"
+    assert not (cli_repo / "out/twice.txt").exists()
+    assert main(["run", "-q", "--since", "HEAD", "up"]) == 0
+    assert "nothing affected" in capsys.readouterr().out
+
+
+def test_cli_bad_revision_is_usage_error(
+    cli_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["affected", "--since", "nope"]) == 2
+    assert "dagcache: error:" in capsys.readouterr().err

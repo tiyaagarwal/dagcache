@@ -1,4 +1,4 @@
-"""Command-line interface: ``dagcache run | graph | explain | clean | serve``.
+"""Command-line interface: ``dagcache run | graph | explain | affected | clean | serve``.
 
 Exit codes: 0 success, 1 a task failed (or would re-run, for ``explain --check``),
 2 a usage or configuration error.
@@ -10,6 +10,7 @@ only from ``$DAGCACHE_REMOTE_TOKEN`` so it never shows up in process listings.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import IO
 
 from dagcache import __version__
+from dagcache.affected import GitError, affected_since
 from dagcache.cache import LocalCache
 from dagcache.config import Config, ConfigError, load_config
 from dagcache.explain import History, explain
@@ -82,6 +84,13 @@ def _remote(args: argparse.Namespace) -> RemoteCache | None:
 
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = _load(args)
+    targets: list[str] | None = args.targets or None
+    if args.since:
+        hit = affected_since(cfg, args.since).tasks
+        targets = [t for t in hit if targets is None or t in targets]
+        if not targets:
+            sys.stdout.write(f"nothing affected since {args.since}\n")
+            return 0
     cache = LocalCache.for_project(
         cfg.root, remote=_remote(args), remote_write=not args.remote_read_only
     )
@@ -108,7 +117,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"[{r.status}] {r.name}\n")
 
         executor = Executor(cfg, cache, options, on_event=on_event, history=_history(cfg))
-        report = executor.run(args.targets or None)
+        report = executor.run(targets)
         if log is not None:
             log.write(summary_event(report, cache.stats))
     for name in report.names(Status.FAILED):
@@ -147,6 +156,29 @@ def cmd_explain(args: argparse.Namespace) -> int:
         for reason in e.reasons:
             sys.stdout.write(f"  - {reason}\n")
     return 1 if args.check and stale else 0
+
+
+def cmd_affected(args: argparse.Namespace) -> int:
+    cfg = _load(args)
+    result = affected_since(cfg, args.since)
+    names = [t for t in result.tasks if not args.targets or t in args.targets]
+    if args.json:
+        doc = {"since": args.since, "tasks": names, "config_changed": result.config_changed,
+               "direct": {k: v for k, v in result.direct.items() if k in names}}
+        sys.stdout.write(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        return 0
+    for name in names:
+        if args.why:
+            if result.config_changed:
+                why = f"{CONFIG_NAME} changed"
+            elif name in result.direct:
+                why = "changed: " + ", ".join(result.direct[name])
+            else:
+                why = "depends on an affected task"
+            sys.stdout.write(f"{name}\t{why}\n")
+        else:
+            sys.stdout.write(name + "\n")
+    return 0
 
 
 def cmd_clean(args: argparse.Namespace) -> int:
@@ -205,6 +237,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--events", metavar="FILE",
                      help="write a JSON-lines event log to FILE ('-' for stdout)")
     run.add_argument("-q", "--quiet", action="store_true", help="no per-task progress lines")
+    run.add_argument("--since", metavar="REV",
+                     help="only build tasks affected by git changes since REV")
     run.add_argument("--remote-cache", metavar="URL",
                      help=f"remote cache server (default: ${REMOTE_ENV})")
     run.add_argument("--remote-read-only", action="store_true",
@@ -222,6 +256,13 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument("targets", nargs="*")
     exp.add_argument("--check", action="store_true", help="exit 1 if anything would re-run")
     exp.set_defaults(func=cmd_explain)
+
+    aff = sub.add_parser("affected", help="list tasks affected by git changes since REV")
+    aff.add_argument("targets", nargs="*", help="only report these tasks")
+    aff.add_argument("--since", required=True, metavar="REV", help="git revision to diff")
+    aff.add_argument("--why", action="store_true", help="show why each task is affected")
+    aff.add_argument("--json", action="store_true", help="machine-readable output")
+    aff.set_defaults(func=cmd_affected)
 
     clean = sub.add_parser("clean", help="delete the local cache")
     clean.add_argument("targets", nargs="*", help="with --outputs: only these tasks' outputs")
@@ -244,7 +285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         code: int = args.func(args)
-    except (UsageError, ConfigError, CycleError) as e:
+    except (UsageError, ConfigError, CycleError, GitError) as e:
         sys.stderr.write(f"dagcache: error: {e}\n")
         return 2
     return code
