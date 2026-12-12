@@ -52,6 +52,8 @@ class TaskReport:
     reason: str = ""
     violations: tuple[str, ...] = ()
     """Hermeticity problems found by the sandbox audit (hermetic mode only)."""
+    start_s: float = 0.0
+    """When the task started, in seconds since the build started (0 for skipped tasks)."""
 
 
 @dataclass
@@ -116,6 +118,7 @@ class Executor:
         self.graph = Graph.from_config(cfg)
         self.on_event = on_event
         self._height = self._heights()
+        self._build_start = time.monotonic()
 
     def _heights(self) -> dict[str, int]:
         height: dict[str, int] = {}
@@ -131,7 +134,9 @@ class Executor:
             report = self._execute_inner(name, dep_fps)
         except Exception as e:  # any error fails just this task, never the scheduler
             report = TaskReport(name, Status.FAILED, reason=f"{type(e).__name__}: {e}")
-        return replace(report, duration_s=time.monotonic() - start)
+        return replace(
+            report, duration_s=time.monotonic() - start, start_s=start - self._build_start
+        )
 
     def _execute_inner(self, name: str, dep_fps: dict[str, str]) -> TaskReport:
         task = self.cfg.tasks[name]
@@ -238,7 +243,7 @@ class Executor:
                 heapq.heappush(ready, (-self._height[n], n))
 
         report = BuildReport()
-        started = time.monotonic()
+        started = self._build_start = time.monotonic()
         stopped = False
 
         def record(r: TaskReport) -> None:

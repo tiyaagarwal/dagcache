@@ -183,3 +183,22 @@ deps = ["chain2"]
 """
     _, events = build(project(tmp_path, toml), jobs=1)
     assert [e.name for e in events] == ["chain1", "chain2", "chain3", "leaf"]
+
+
+def test_start_offsets_follow_dependency_order(tmp_path: Path) -> None:
+    cfg = parse_config(
+        """
+[task.first]
+cmd = "sleep 0.1"
+
+[task.second]
+cmd = "true"
+deps = ["first"]
+""",
+        tmp_path,
+    )
+    report = Executor(cfg, LocalCache(tmp_path / "c"), Options(jobs=2)).run()
+    first, second = report.tasks["first"], report.tasks["second"]
+    assert 0 <= first.start_s < 0.1
+    assert second.start_s >= first.start_s + first.duration_s
+    assert second.start_s + second.duration_s <= report.wall_s
