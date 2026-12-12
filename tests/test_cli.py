@@ -163,3 +163,12 @@ def test_python_dash_m_entry_point(project: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert "OK: 1 built" in proc.stdout
+
+
+def test_run_timings_and_profile(project: Path, capsys: Cap) -> None:
+    assert main(["run", "-q", "--timings", "--profile", "trace.json"]) == 0
+    out = capsys.readouterr().out
+    assert "critical path" in out and "gen -> use" in out and "parallelism" in out
+    trace = json.loads((project / "trace.json").read_text())
+    names = {e["name"] for e in trace["traceEvents"] if e["ph"] == "X"}
+    assert names == {"gen", "use", "solo"}

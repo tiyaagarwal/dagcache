@@ -33,6 +33,7 @@ from dagcache.remote_server import RemoteCacheServer
 from dagcache.render import to_dot, to_mermaid
 from dagcache.report import EventLog, format_summary, summary_event
 from dagcache.scheduler import Executor, Options, Status, TaskReport
+from dagcache.timing import analyse, chrome_trace, format_timing
 from dagcache.units import format_size, parse_duration, parse_size
 
 CONFIG_NAME = "dagcache.toml"
@@ -133,6 +134,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
     if args.events != "-":
         sys.stdout.write(format_summary(report, cache.stats))
+        if args.timings:
+            sys.stdout.write(format_timing(analyse(executor.graph, report)))
+    if args.profile:
+        with open(args.profile, "w", encoding="utf-8") as f:
+            json.dump(chrome_trace(report, executor.graph), f)
     return 0 if report.ok else 1
 
 
@@ -285,6 +291,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--events", metavar="FILE",
                      help="write a JSON-lines event log to FILE ('-' for stdout)")
     run.add_argument("-q", "--quiet", action="store_true", help="no per-task progress lines")
+    run.add_argument("--timings", action="store_true",
+                     help="print the critical path and achieved parallelism")
+    run.add_argument("--profile", metavar="FILE",
+                     help="write a Chrome/Perfetto trace of the build to FILE")
     run.add_argument("--since", metavar="REV",
                      help="only build tasks affected by git changes since REV")
     run.add_argument("--remote-cache", metavar="URL",
