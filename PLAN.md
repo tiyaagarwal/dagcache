@@ -53,12 +53,14 @@ local + remote caches. Pure standard library at runtime; Python >= 3.11.
 - [x] Sandboxes pre-create declared output directories (found while testing `--verify`)
 
 ### Sat - big feature day
-- [ ] Remote cache server + client, fallback and write-through
-- [ ] `affected --since <git ref>`
-- [ ] Cache GC (LRU by size/age)
-- [ ] Watch mode (polling)
-- [ ] Critical-path analysis and timing report
-- [ ] Many tests for each
+- [x] Remote cache server + client, fallback and write-through (verified transfers,
+      409 on dangling manifests, bearer token, circuit breaker, `serve` command)
+- [x] `affected --since <git ref>` (pure glob matcher property-tested against disk)
+- [x] Cache GC (age + refcounted LRU size budget, grace period, `gc`/`stats` commands)
+- [x] Watch mode (polling, debounce, outputs excluded to avoid self-triggering)
+- [x] Critical-path analysis and timing report (`--timings`, Chrome trace `--profile`)
+- [x] Many tests for each
+- [x] Pulled forward from Stretch: early cutoff (`--early-cutoff`)
 
 ### Sun - evidence and polish
 - [ ] Benchmarks: cold vs warm, scaling over DAG shape, remote cache
@@ -67,8 +69,9 @@ local + remote caches. Pure standard library at runtime; Python >= 3.11.
 - [ ] Demo script
 
 ## Stretch
-- Early cutoff: key dependents on dep *output digests* rather than dep fingerprints, so
-  a rebuilt dep with byte-identical outputs does not invalidate its dependents.
+- ~~Early cutoff~~ (done Sat).
+- Remote cache: streaming uploads/downloads instead of whole blobs in memory; server-side
+  GC on a schedule.
 - Hardlink/reflink staging for large sandbox inputs instead of copies.
 - Task groups/patterns, `--jobs` auto-tuning, output compression, cache stats command,
   signal handling/cancellation, glob `**` semantics tests, symlink policy.
